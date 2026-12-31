@@ -2,10 +2,8 @@ name: Build APK
 on:
   push:
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -23,33 +21,15 @@ jobs:
           path: debug.keystore
           key: dotafit-keystore-v1
 
-      - name: Gradle files
+      - name: Project files
         run: |
-          mkdir -p app/src/main/java/com/dotafit/app
-          mkdir -p app/src/main/res/xml app/src/main/res/layout
-          mkdir -p app/src/main/res/drawable app/src/main/res/drawable-nodpi
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -keystore debug.keystore -storepass android \
-              -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
-              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          if [ -d heroes ]; then
-            find heroes -name '*.png' -exec cp {} app/src/main/res/drawable-nodpi/ \;
-          fi
+          R=app/src/main/res
+          mkdir -p app/src/main/java/com/dotafit/app $R/xml $R/layout $R/drawable $R/drawable-nodpi
+          [ -f debug.keystore ] || keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
+          if [ -d heroes ]; then find heroes -name '*.png' -exec cp {} $R/drawable-nodpi/ \; ; fi
           cat > settings.gradle.kts <<'EOF'
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-          dependencyResolutionManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
           rootProject.name = "DotaFit"
           include(":app")
           EOF
@@ -99,35 +79,26 @@ jobs:
               implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
           }
           EOF
-
-      - name: Manifest and resources
-        run: |
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           
+          EOF
+          cat > $R/xml/file_paths.xml <<'EOF'
           
           EOF
-          cat > app/src/main/res/xml/file_paths.xml <<'EOF'
-          
-          
-          EOF
-          cat > app/src/main/res/xml/widget_info.xml <<'EOF'
-          
+          cat > $R/xml/widget_info.xml <<'EOF'
           
           EOF
-          cat > app/src/main/res/drawable/ic_launcher.xml <<'EOF'
-          
-          
-          EOF
-          cat > app/src/main/res/drawable/widget_bg.xml <<'EOF'
-          
+          cat > $R/drawable/ic_launcher.xml <<'EOF'
           
           EOF
-          cat > app/src/main/res/layout/widget.xml <<'EOF'
+          cat > $R/drawable/widget_bg.xml <<'EOF'
           
+          EOF
+          cat > $R/layout/widget.xml <<'EOF'
           
           EOF
 
-      - name: Data code
+      - name: App code
         run: |
           cd app/src/main/java/com/dotafit/app
           cat > Store.kt <<'EOF'
@@ -139,52 +110,45 @@ jobs:
           import java.time.LocalDate
           import java.time.temporal.ChronoUnit
 
-          data class Meal(
-              val name: String, val grams: Int, val kcal: Int,
-              val p: Int, val f: Int, val c: Int
-          )
-
+          data class Meal(val name: String, val grams: Int, val kcal: Int,
+              val p: Int, val f: Int, val c: Int)
+          data class HealthData(val steps: Int = 0, val pulse: Int = 0,
+              val burned: Int = 0, val sleepMin: Int = 0)
           enum class Mood { HAPPY, SAD, CRY }
 
           class Store(ctx: Context) {
               private val sp = ctx.getSharedPreferences("dotafit", Context.MODE_PRIVATE)
               private fun today() = LocalDate.now().toString()
-
               fun str(k: String, d: String = ""): String = sp.getString(k, d) ?: d
-              fun put(k: String, v: String) { sp.edit().putString(k, v).apply() }
               fun int(k: String, d: Int = 0): Int = sp.getInt(k, d)
+              fun put(k: String, v: String) { sp.edit().putString(k, v).apply() }
               fun put(k: String, v: Int) { sp.edit().putInt(k, v).apply() }
 
               var hero: Hero
                   get() = Hero.entries.find { it.name == str("hero") } ?: Hero.SLARK
                   set(v) { put("hero", v.name) }
 
-              private fun daysAway(): Long {
+              private fun away(): Long {
                   val last = str("lastVisit")
-                  if (last.isEmpty()) return 0L
-                  return ChronoUnit.DAYS.between(LocalDate.parse(last), LocalDate.now())
+                  return if (last.isEmpty()) 0L
+                      else ChronoUnit.DAYS.between(LocalDate.parse(last), LocalDate.now())
               }
-
               fun visit(): Boolean {
                   val first = str("lastVisit").isEmpty()
-                  val away = daysAway()
-                  if (!first && away == 0L) return false
-                  put("streak", if (!first && away == 1L) int("streak") + 1 else 1)
+                  val a = away()
+                  if (!first && a == 0L) return false
+                  put("streak", if (!first && a == 1L) int("streak") + 1 else 1)
                   put("lastVisit", today())
-                  return !first && away >= 2L
+                  return !first && a >= 2L
               }
-
-              fun streak(): Int = if (daysAway() >= 2L) 0 else int("streak")
-              fun mood(): Mood = when (daysAway()) {
+              fun streak(): Int = if (away() >= 2L) 0 else int("streak")
+              fun mood(): Mood = when (away()) {
                   0L -> Mood.HAPPY
                   1L -> Mood.SAD
                   else -> Mood.CRY
               }
-              fun stage(): Int = when (streak()) {
-                  in 0..6 -> 1
-                  in 7..29 -> 2
-                  in 30..99 -> 3
-                  else -> 4
+              fun stage(): Int {
+                  val s = streak()
+                  return if (s < 7) 1 else if (s < 30) 2 else if (s < 100) 3 else 4
               }
-
               fun meals(): List

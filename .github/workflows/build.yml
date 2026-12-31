@@ -1,0 +1,190 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: dotafit-keystore-v1
+
+      - name: Gradle files
+        run: |
+          mkdir -p app/src/main/java/com/dotafit/app
+          mkdir -p app/src/main/res/xml app/src/main/res/layout
+          mkdir -p app/src/main/res/drawable app/src/main/res/drawable-nodpi
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore -storepass android \
+              -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          if [ -d heroes ]; then
+            find heroes -name '*.png' -exec cp {} app/src/main/res/drawable-nodpi/ \;
+          fi
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "DotaFit"
+          include(":app")
+          EOF
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.7.3"
+              id("org.jetbrains.kotlin.android") version "2.0.21"
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21"
+          }
+          android {
+              namespace = "com.dotafit.app"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.dotafit.app"
+                  minSdk = 28
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              signingConfigs {
+                  getByName("debug") {
+                      storeFile = rootProject.file("debug.keystore")
+                      storePassword = "android"
+                      keyAlias = "androiddebugkey"
+                      keyPassword = "android"
+                  }
+              }
+              buildFeatures { compose = true }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.10.01"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.activity:activity-compose:1.9.3")
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.health.connect:connect-client:1.1.0-alpha07")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+          }
+          EOF
+
+      - name: Manifest and resources
+        run: |
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          
+          
+          EOF
+          cat > app/src/main/res/xml/file_paths.xml <<'EOF'
+          
+          
+          EOF
+          cat > app/src/main/res/xml/widget_info.xml <<'EOF'
+          
+          
+          EOF
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'EOF'
+          
+          
+          EOF
+          cat > app/src/main/res/drawable/widget_bg.xml <<'EOF'
+          
+          
+          EOF
+          cat > app/src/main/res/layout/widget.xml <<'EOF'
+          
+          
+          EOF
+
+      - name: Data code
+        run: |
+          cd app/src/main/java/com/dotafit/app
+          cat > Store.kt <<'EOF'
+          package com.dotafit.app
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.time.LocalDate
+          import java.time.temporal.ChronoUnit
+
+          data class Meal(
+              val name: String, val grams: Int, val kcal: Int,
+              val p: Int, val f: Int, val c: Int
+          )
+
+          enum class Mood { HAPPY, SAD, CRY }
+
+          class Store(ctx: Context) {
+              private val sp = ctx.getSharedPreferences("dotafit", Context.MODE_PRIVATE)
+              private fun today() = LocalDate.now().toString()
+
+              fun str(k: String, d: String = ""): String = sp.getString(k, d) ?: d
+              fun put(k: String, v: String) { sp.edit().putString(k, v).apply() }
+              fun int(k: String, d: Int = 0): Int = sp.getInt(k, d)
+              fun put(k: String, v: Int) { sp.edit().putInt(k, v).apply() }
+
+              var hero: Hero
+                  get() = Hero.entries.find { it.name == str("hero") } ?: Hero.SLARK
+                  set(v) { put("hero", v.name) }
+
+              private fun daysAway(): Long {
+                  val last = str("lastVisit")
+                  if (last.isEmpty()) return 0L
+                  return ChronoUnit.DAYS.between(LocalDate.parse(last), LocalDate.now())
+              }
+
+              fun visit(): Boolean {
+                  val first = str("lastVisit").isEmpty()
+                  val away = daysAway()
+                  if (!first && away == 0L) return false
+                  put("streak", if (!first && away == 1L) int("streak") + 1 else 1)
+                  put("lastVisit", today())
+                  return !first && away >= 2L
+              }
+
+              fun streak(): Int = if (daysAway() >= 2L) 0 else int("streak")
+              fun mood(): Mood = when (daysAway()) {
+                  0L -> Mood.HAPPY
+                  1L -> Mood.SAD
+                  else -> Mood.CRY
+              }
+              fun stage(): Int = when (streak()) {
+                  in 0..6 -> 1
+                  in 7..29 -> 2
+                  in 30..99 -> 3
+                  else -> 4
+              }
+
+              fun meals(): List
